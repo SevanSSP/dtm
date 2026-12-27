@@ -61,6 +61,43 @@ def test_subprocess_commands(tmpdir):
     assert response.get("status") == "completed"
 
 
+def test_log_error_does_not_discard_other_task_results(tmp_path):
+    missing = tmp_path / "missing"
+    responses = subprocess_commands(commands=["echo task-output"], paths=[str(missing), str(tmp_path)],
+                                    nprocesses=2, shell=True, pipe=False)
+
+    failed, completed = responses
+    assert failed["status"] == "error"
+    assert failed["returncode"] != 0
+    assert failed["path"] == str(missing)
+    assert str(missing / "log.txt") in failed["msg"]
+    assert not missing.exists()
+    assert completed["status"] == "completed"
+    assert completed["output"] is None
+    assert (tmp_path / "log.txt").read_text().strip() == "task-output"
+
+
+def test_unusable_log_prevents_command_execution(subproc_command, tmp_path, mocker):
+    log_path = tmp_path / "log.txt"
+    log_path.mkdir()
+    run = mocker.patch("subprocess.run")
+
+    response = subproc_command("dummy", path=str(tmp_path), pipe=False)
+
+    run.assert_not_called()
+    assert response["status"] == "error"
+    assert str(log_path) in response["msg"]
+    assert log_path.is_dir()
+
+
+def test_log_closed_on_timeout(subproc_command, tmp_path, mocker):
+    run = mocker.patch("subprocess.run", side_effect=TimeoutExpired(cmd="dummy", timeout=1))
+    response = subproc_command("dummy", path=str(tmp_path), pipe=False, timeout=1)
+
+    assert response["status"] == "timeout"
+    assert run.call_args.kwargs["stdout"].closed
+
+
 def test_illegal_command_type(subproc_command):
     with pytest.raises(TypeError) as exc:
         r = subproc_command(command=1, pipe=True)
