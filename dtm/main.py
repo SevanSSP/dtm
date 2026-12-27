@@ -7,6 +7,7 @@ import os
 import json
 import logging
 import datetime
+from contextlib import nullcontext
 from typing import TypedDict, Literal, Optional, List, Callable, Any, Dict
 
 # grab logger from multiprocessing package
@@ -89,20 +90,26 @@ def subprocess_command(command: str, path: Optional[str]=None, shell: bool=False
     if not shell:
         command = command.split()
 
-    # choose handling of standard out/err
-    if pipe:
-        # pipe to parent process
-        out = subprocess.PIPE
-    else:
-        # log stdout/stderr to file in path
-        out = open(os.path.join(path, 'log.txt'), 'w')
-
     logger.debug("\t" + f"Executing command '{command}' in working directory '{path}.'")
+
+    # A log setup failure belongs to this task, not the entire worker pool.
+    if pipe:
+        output = nullcontext(subprocess.PIPE)
+    else:
+        log_path = os.path.join(path, 'log.txt')
+        try:
+            output = open(log_path, 'w')
+        except OSError as e:
+            msg = f'Could not open task log "{log_path}": {e.strerror}'
+            logger.debug("\t" + msg)
+            return dict(pid=os.getpid(), ppid=os.getppid(), path=path,
+                        returncode=1, status='error', output='', msg=msg)
 
     # execute subprocess and catch errors
     try:
-        p = subprocess.run(command, stdout=out, shell=shell, stderr=subprocess.STDOUT, cwd=path, env=env,
-                           timeout=timeout)
+        with output as out:
+            p = subprocess.run(command, stdout=out, shell=shell, stderr=subprocess.STDOUT, cwd=path, env=env,
+                               timeout=timeout)
 
     except subprocess.TimeoutExpired as e:
         response: ResponseDict = dict(pid=os.getpid(), ppid=os.getppid(), path=path,
